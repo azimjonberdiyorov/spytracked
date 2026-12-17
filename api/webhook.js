@@ -53,6 +53,9 @@ async function onMessage(msg) {
   const conn = await getConn(msg.business_connection_id);
   if (!okConn(conn)) return;
   const media = getMedia(msg);
+  if (!media.type && !(msg.text || msg.caption)) {
+  console.log(‘RAW_NO_MEDIA’, JSON.stringify(msg));
+}
   const from = msg.from || {};
   const out = from.id === ADMIN_ID;
   const viewOnce = Boolean(media.type) && isViewOnce(msg, media);
