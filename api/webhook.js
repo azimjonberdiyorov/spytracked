@@ -9,20 +9,36 @@ const connCache = new Map();
 const openBtn = { inline_keyboard: [[{ text: 'SpyTracked ni ochish', web_app: { url: WEB_APP_URL } }]] };
 
 // ---------- yordamchilar ----------
-const fullName = (u = {}) => [u.first_name, u.last_name].filter(Boolean).join(' ') || u.title || 'Noma\'lum';
+const fullName = (u = {}) => [u.first_name, u.last_name].filter(Boolean).join(' ') || u.title || "Noma'lum";
 const who = (u = {}) =>
   `${esc(fullName(u))}${u.username ? ' (@' + esc(u.username) + ')' : ''} · ID: <code>${u.id ?? '?'}</code>`;
 
 function getMedia(m) {
-  if (m.photo && m.photo.length) { const p = m.photo[m.photo.length - 1]; return { type: 'photo', id: p.file_id, obj: p }; }
-  for (const t of ['video', 'animation', 'voice', 'video_note', 'audio', 'document', 'sticker'])
+  if (Array.isArray(m.photo) && m.photo.length) {
+    const p = m.photo[m.photo.length - 1];
+    return { type: 'photo', id: p.file_id, obj: p };
+  }
+  if (m.photo && typeof m.photo === 'object' && m.photo.file_id) {
+    return { type: 'photo', id: m.photo.file_id, obj: m.photo };
+  }
+  for (const t of ['video', 'animation', 'voice', 'video_note', 'audio', 'document', 'sticker']) {
     if (m[t]) return { type: t, id: m[t].file_id, obj: m[t] };
+  }
   return { type: null, id: null, obj: null };
 }
 
 const isViewOnce = (m, media) =>
-  Boolean(m.has_media_spoiler || m.is_view_once || m.view_once || m.self_destruct || m.ttl_seconds ||
-    m.self_destruct_period || media.obj?.ttl_seconds || media.obj?.self_destruct_period);
+  Boolean(
+    m.has_media_spoiler ||
+      m.is_view_once ||
+      m.view_once ||
+      m.self_destruct ||
+      m.ttl_seconds ||
+      m.self_destruct_period ||
+      media.obj?.ttl_seconds ||
+      media.obj?.self_destruct_period ||
+      media.obj?.has_spoiler
+  );
 
 async function getConn(id) {
   if (!id) return null;
@@ -37,14 +53,17 @@ const say = (text, extra = {}) => tg('sendMessage', { chat_id: ADMIN_ID, text, p
 // ---------- business_connection ----------
 async function onConnection(bc) {
   const rec = {
-    id: bc.id, user_id: bc.user.id, user_chat_id: bc.user_chat_id ?? null,
-    is_enabled: bc.is_enabled === true, updated_at: new Date().toISOString(),
+    id: bc.id,
+    user_id: bc.user.id,
+    user_chat_id: bc.user_chat_id ?? null,
+    is_enabled: bc.is_enabled === true,
+    updated_at: new Date().toISOString(),
   };
   connCache.set(bc.id, rec);
   const { error } = await supabase.from('business_connections').upsert(rec);
   if (error) console.error('conn upsert', error.message);
   if (bc.user.id === ADMIN_ID && bc.is_enabled === true) {
-    await say('✅ Bot muvaffaqiyatli ulandi\n\nQo\'llanma uchun bosing: /guide', { reply_markup: openBtn });
+    await say("✅ Bot muvaffaqiyatli ulandi\n\nQo'llanma uchun bosing: /guide", { reply_markup: openBtn });
   }
 }
 
@@ -52,13 +71,18 @@ async function onConnection(bc) {
 async function onMessage(msg) {
   const conn = await getConn(msg.business_connection_id);
   if (!okConn(conn)) return;
+
   const media = getMedia(msg);
+  const rawViewOnce = isViewOnce(msg, media);
+
   if (!media.type && !(msg.text || msg.caption)) {
-  console.log(‘RAW_NO_MEDIA’, JSON.stringify(msg));
-}
+    console.log('RAW_NO_MEDIA', JSON.stringify(msg));
+  }
+
   const from = msg.from || {};
   const out = from.id === ADMIN_ID;
-  const viewOnce = Boolean(media.type) && isViewOnce(msg, media);
+  const viewOnce = Boolean(media.type) && rawViewOnce;
+
   const row = {
     business_connection_id: msg.business_connection_id,
     chat_id: msg.chat.id,
@@ -71,15 +95,28 @@ async function onMessage(msg) {
     text: msg.text ?? msg.caption ?? null,
     media_type: media.type,
     file_id: media.id,
-    is_view_once: viewOnce,
+    is_view_once: viewOnce || rawViewOnce,
     sent_at: new Date(msg.date * 1000).toISOString(),
   };
+
   const { error } = await supabase.from('messages').upsert(row, { onConflict: 'chat_id,message_id' });
   if (error) console.error('msg upsert', error.message);
 
-  if (!out && viewOnce && ['photo', 'video', 'voice', 'video_note'].includes(media.type)) {
-    await say(`🔥 <b>Bir martalik ${media.type}</b>\n\n👤 ${who(from)}` + (row.text ? `\n📝 ${esc(cut(row.text))}` : ''));
-    await sendMedia(ADMIN_ID, media.type, media.id);
+  if (!out && (viewOnce || rawViewOnce)) {
+    if (media.id && ['photo', 'video', 'voice', 'video_note'].includes(media.type)) {
+      await say(
+        `🔥 <b>Bir martalik ${esc(media.type)}</b>\n\n👤 ${who(from)}` +
+          (row.text ? `\n📝 ${esc(cut(row.text))}` : '')
+      );
+      const res = await sendMedia(ADMIN_ID, media.type, media.id);
+      if (!res?.ok) {
+        await say('⚠️ Telegram ushbu bir martalik mediani qayta yuborishga ruxsat bermadi.');
+      }
+    } else {
+      await say(
+        `🔥 <b>Bir martalik media aniqlandi</b>\n\n👤 ${who(from)}\nℹ️ Tur: <code>${esc(media.type || "noma'lum / cheklangan")}</code>`
+      );
+    }
   }
 }
 
@@ -93,8 +130,12 @@ async function onEdited(msg) {
   const media = getMedia(msg);
   const editedAt = new Date((msg.edit_date || Date.now() / 1000) * 1000).toISOString();
 
-  const { data: old } = await supabase.from('messages').select('*')
-    .eq('chat_id', chatId).eq('message_id', msg.message_id).maybeSingle();
+  const { data: old } = await supabase
+    .from('messages')
+    .select('*')
+    .eq('chat_id', chatId)
+    .eq('message_id', msg.message_id)
+    .maybeSingle();
 
   const out = old ? old.is_outgoing : from.id === ADMIN_ID;
   const oldText = old ? old.text : null;
@@ -103,17 +144,34 @@ async function onEdited(msg) {
     const hist = Array.isArray(old.edit_history) ? old.edit_history.slice() : [];
     hist.push({ text: old.text, at: editedAt });
     const upd = { old_text: old.text, text: newText, is_edited: true, edited_at: editedAt, edit_history: hist };
-    if (media.id) { upd.media_type = media.type; upd.file_id = media.id; }
+    if (media.id) {
+      upd.media_type = media.type;
+      upd.file_id = media.id;
+    }
     const { error } = await supabase.from('messages').update(upd).eq('id', old.id);
     if (error) console.error('edit update', error.message);
   } else {
-    const { error } = await supabase.from('messages').upsert({
-      business_connection_id: msg.business_connection_id, chat_id: chatId, message_id: msg.message_id,
-      chat_title: fullName(msg.chat), sender_id: from.id ?? null, sender_name: fullName(from),
-      sender_username: from.username || null, is_outgoing: out, text: newText,
-      media_type: media.type, file_id: media.id, sent_at: new Date(msg.date * 1000).toISOString(),
-      is_edited: true, old_text: null, edit_history: [], edited_at: editedAt,
-    }, { onConflict: 'chat_id,message_id' });
+    const { error } = await supabase.from('messages').upsert(
+      {
+        business_connection_id: msg.business_connection_id,
+        chat_id: chatId,
+        message_id: msg.message_id,
+        chat_title: fullName(msg.chat),
+        sender_id: from.id ?? null,
+        sender_name: fullName(from),
+        sender_username: from.username || null,
+        is_outgoing: out,
+        text: newText,
+        media_type: media.type,
+        file_id: media.id,
+        sent_at: new Date(msg.date * 1000).toISOString(),
+        is_edited: true,
+        old_text: null,
+        edit_history: [],
+        edited_at: editedAt,
+      },
+      { onConflict: 'chat_id,message_id' }
+    );
     if (error) console.error('edit insert', error.message);
   }
 
@@ -121,8 +179,8 @@ async function onEdited(msg) {
   if (old && oldText === newText) return;
   await say(
     `✏️ <b>Xabar tahrirlandi</b>\n\n👤 ${who(from)}\n\n` +
-    `<b>Eski matn:</b>\n${oldText ? esc(cut(oldText)) : '<i>bazada topilmadi</i>'}\n\n` +
-    `<b>Yangi matn:</b>\n${newText ? esc(cut(newText)) : '<i>(matnsiz)</i>'}`
+      `<b>Eski matn:</b>\n${oldText ? esc(cut(oldText)) : '<i>bazada topilmadi</i>'}\n\n` +
+      `<b>Yangi matn:</b>\n${newText ? esc(cut(newText)) : '<i>(matnsiz)</i>'}`
   );
 }
 
@@ -132,14 +190,22 @@ async function onDeleted(d) {
   if (!okConn(conn)) return;
   const ids = d.message_ids || [];
   if (!ids.length) return;
-  const { data: rows, error } = await supabase.from('messages').select('*')
-    .eq('chat_id', d.chat.id).in('message_id', ids);
-  if (error) { console.error('del select', error.message); return; }
+  const { data: rows, error } = await supabase
+    .from('messages')
+    .select('*')
+    .eq('chat_id', d.chat.id)
+    .in('message_id', ids);
+  if (error) {
+    console.error('del select', error.message);
+    return;
+  }
   if (!rows || !rows.length) return;
 
-  const { error: e2 } = await supabase.from('messages')
+  const { error: e2 } = await supabase
+    .from('messages')
     .update({ is_deleted: true, deleted_at: new Date().toISOString() })
-    .eq('chat_id', d.chat.id).in('message_id', ids);
+    .eq('chat_id', d.chat.id)
+    .in('message_id', ids);
   if (e2) console.error('del update', e2.message);
 
   for (const r of rows) {
@@ -147,13 +213,15 @@ async function onDeleted(d) {
     try {
       await say(
         `🗑 <b>Xabar o'chirildi</b>\n\n💬 Chat: ${who(d.chat)}\n` +
-        `✍️ Yuboruvchi: ${r.is_outgoing ? 'siz' : esc(r.sender_name || '')}\n` +
-        `🕒 Yuborilgan: ${fmt(r.sent_at)}\n` +
-        (r.text ? `\n📝 ${esc(cut(r.text))}` : '') +
-        (r.media_type ? `\n📎 Media: ${r.media_type}` : '')
+          `✍️ Yuboruvchi: ${r.is_outgoing ? 'siz' : esc(r.sender_name || '')}\n` +
+          `🕒 Yuborilgan: ${fmt(r.sent_at)}\n` +
+          (r.text ? `\n📝 ${esc(cut(r.text))}` : '') +
+          (r.media_type ? `\n📎 Media: ${r.media_type}` : '')
       );
       if (r.file_id && r.media_type) await sendMedia(ADMIN_ID, r.media_type, r.file_id);
-    } catch (e) { console.error('del notify', e.message); }
+    } catch (e) {
+      console.error('del notify', e.message);
+    }
   }
 }
 
@@ -162,13 +230,13 @@ bot.start(async (ctx) => {
   if (ctx.from?.id !== ADMIN_ID) return;
   await ctx.reply(
     '👋 <b>Salom! SpyTracked ga xush kelibsiz.</b>\n\n' +
-    'Imkoniyatlar:\n' +
-    '• Barcha shaxsiy chatlardagi xabarlarni saqlash\n' +
-    '• Tahrirlangan xabarlarni (eski va yangi matn) bildirish\n' +
-    '• O\'chirilgan xabarlarni matn va media bilan qaytarish\n' +
-    '• Bir martalik foto/video/ovozli xabarlarni saqlash\n' +
-    '• Mini App ichida to\'liq yozishmalar tarixi\n\n' +
-    'Qo\'llanma uchun bosing: /guide',
+      'Imkoniyatlar:\n' +
+      '• Barcha shaxsiy chatlardagi xabarlarni saqlash\n' +
+      '• Tahrirlangan xabarlarni (eski va yangi matn) bildirish\n' +
+      "• O'chirilgan xabarlarni matn va media bilan qaytarish\n" +
+      '• Bir martalik foto/video/ovozli xabarlarni saqlash\n' +
+      "• Mini App ichida to'liq yozishmalar tarixi\n\n" +
+      "Qo'llanma uchun bosing: /guide",
     { parse_mode: 'HTML', reply_markup: openBtn }
   );
 });
@@ -177,11 +245,11 @@ bot.command('guide', async (ctx) => {
   if (ctx.from?.id !== ADMIN_ID) return;
   await ctx.reply(
     '📖 <b>Botni ulash</b>\n\n' +
-    '1. Telegram → <b>Settings</b> → <b>Telegram Business</b> → <b>Chatbots</b> (Chat automation)\n' +
-    '2. Bot username\'ini kiriting va tanlang\n' +
-    '3. Kerakli chatlarga ruxsat bering va tasdiqlang\n' +
-    '4. Bot "✅ Bot muvaffaqiyatli ulandi" deb yozadi\n\n' +
-    'Keyin /start ni bosib yoki quyidagi tugma orqali Mini App ni oching.',
+      '1. Telegram → <b>Settings</b> → <b>Telegram Business</b> → <b>Chatbots</b> (Chat automation)\n' +
+      "2. Bot username'ini kiriting va tanlang\n" +
+      '3. Kerakli chatlarga ruxsat bering va tasdiqlang\n' +
+      '4. Bot "✅ Bot muvaffaqiyatli ulandi" deb yozadi\n\n' +
+      'Keyin /start ni bosib yoki quyidagi tugma orqali Mini App ni oching.',
     { parse_mode: 'HTML', reply_markup: openBtn }
   );
 });
