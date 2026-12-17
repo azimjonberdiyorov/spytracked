@@ -69,6 +69,14 @@ async function onConnection(bc) {
 
 // ---------- business_message ----------
 async function onMessage(msg) {
+  console.log('BIZ_MSG_IN', JSON.stringify({
+    connId: msg.business_connection_id,
+    fromId: msg.from?.id,
+    chatId: msg.chat?.id,
+    hasPhoto: Boolean(msg.photo),
+    keys: Object.keys(msg)
+  }));
+
   const conn = await getConn(msg.business_connection_id);
   if (!okConn(conn)) return;
 
