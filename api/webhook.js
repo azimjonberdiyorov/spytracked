@@ -6,14 +6,18 @@ const NOTIFY_OWN_EDITS = process.env.NOTIFY_OWN_EDITS === 'true';
 const bot = new Telegraf(BOT_TOKEN);
 const connCache = new Map();
 
-const openBtn = { inline_keyboard: [[{ text: 'SpyTracked ni ochish', web_app: { url: WEB_APP_URL } }]] };
+const openBtn = {
+  inline_keyboard: [[{ text: 'SpyTracked ni ochish', web_app: { url: WEB_APP_URL } }]]
+};
 
 // ---------- yordamchilar ----------
-const fullName = (u = {}) => [u.first_name, u.last_name].filter(Boolean).join(' ') || u.title || "Noma'lum";
+const fullName = (u = {}) =>
+  [u.first_name, u.last_name].filter(Boolean).join(' ').trim() || u.title || "Noma'lum";
+
 const who = (u = {}) =>
   `${esc(fullName(u))}${u.username ? ' (@' + esc(u.username) + ')' : ''} · ID: <code>${u.id ?? '?'}</code>`;
 
-function getMedia(m) {
+function getMedia(m = {}) {
   if (Array.isArray(m.photo) && m.photo.length) {
     const p = m.photo[m.photo.length - 1];
     return { type: 'photo', id: p.file_id, obj: p };
@@ -22,33 +26,45 @@ function getMedia(m) {
     return { type: 'photo', id: m.photo.file_id, obj: m.photo };
   }
   for (const t of ['video', 'animation', 'voice', 'video_note', 'audio', 'document', 'sticker']) {
-    if (m[t]) return { type: t, id: m[t].file_id, obj: m[t] };
+    if (m[t] && typeof m[t] === 'object') {
+      return { type: t, id: m[t].file_id || null, obj: m[t] };
+    }
   }
   return { type: null, id: null, obj: null };
 }
 
-const isViewOnce = (m, media) =>
-  Boolean(
+function detectViewOnce(m = {}, media = {}) {
+  const obj = media.obj || {};
+  return Boolean(
     m.has_media_spoiler ||
       m.is_view_once ||
       m.view_once ||
       m.self_destruct ||
       m.ttl_seconds ||
       m.self_destruct_period ||
-      media.obj?.ttl_seconds ||
-      media.obj?.self_destruct_period ||
-      media.obj?.has_spoiler
+      obj.ttl_seconds ||
+      obj.self_destruct_period ||
+      obj.has_spoiler ||
+      obj.is_view_once ||
+      obj.view_once
   );
+}
 
 async function getConn(id) {
   if (!id) return null;
   if (connCache.has(id)) return connCache.get(id);
-  const { data } = await supabase.from('business_connections').select('*').eq('id', id).maybeSingle();
+  const { data } = await supabase
+    .from('business_connections')
+    .select('*')
+    .eq('id', id)
+    .maybeSingle();
   if (data) connCache.set(id, data);
   return data || null;
 }
+
 const okConn = (c) => c && Number(c.user_id) === ADMIN_ID && c.is_enabled === true;
-const say = (text, extra = {}) => tg('sendMessage', { chat_id: ADMIN_ID, text, parse_mode: 'HTML', ...extra });
+const say = (text, extra = {}) =>
+  tg('sendMessage', { chat_id: ADMIN_ID, text, parse_mode: 'HTML', ...extra });
 
 // ---------- business_connection ----------
 async function onConnection(bc) {
@@ -63,33 +79,34 @@ async function onConnection(bc) {
   const { error } = await supabase.from('business_connections').upsert(rec);
   if (error) console.error('conn upsert', error.message);
   if (bc.user.id === ADMIN_ID && bc.is_enabled === true) {
-    await say("✅ Bot muvaffaqiyatli ulandi\n\nQo'llanma uchun bosing: /guide", { reply_markup: openBtn });
+    await say("✅ Bot muvaffaqiyatli ulandi\n\nQo'llanma uchun bosing: /guide", {
+      reply_markup: openBtn,
+    });
   }
 }
 
 // ---------- business_message ----------
 async function onMessage(msg) {
-  console.log('BIZ_MSG_IN', JSON.stringify({
-    connId: msg.business_connection_id,
-    fromId: msg.from?.id,
-    chatId: msg.chat?.id,
-    hasPhoto: Boolean(msg.photo),
-    keys: Object.keys(msg)
-  }));
-
   const conn = await getConn(msg.business_connection_id);
   if (!okConn(conn)) return;
 
   const media = getMedia(msg);
-  const rawViewOnce = isViewOnce(msg, media);
+  const viewOnce = detectViewOnce(msg, media);
 
-  if (!media.type && !(msg.text || msg.caption)) {
-    console.log('RAW_NO_MEDIA', JSON.stringify(msg));
-  }
+  console.log(
+    'MSG_DEBUG',
+    JSON.stringify({
+      id: msg.message_id,
+      fromId: msg.from?.id,
+      mediaType: media.type,
+      hasFileId: Boolean(media.id),
+      viewOnce,
+      keys: Object.keys(msg),
+    })
+  );
 
   const from = msg.from || {};
-  const out = from.id === ADMIN_ID;
-  const viewOnce = Boolean(media.type) && rawViewOnce;
+  const out = Number(from.id) === ADMIN_ID;
 
   const row = {
     business_connection_id: msg.business_connection_id,
@@ -103,27 +120,27 @@ async function onMessage(msg) {
     text: msg.text ?? msg.caption ?? null,
     media_type: media.type,
     file_id: media.id,
-    is_view_once: viewOnce || rawViewOnce,
-    sent_at: new Date(msg.date * 1000).toISOString(),
+    is_view_once: viewOnce,
+    sent_at: new Date((msg.date || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
   };
 
   const { error } = await supabase.from('messages').upsert(row, { onConflict: 'chat_id,message_id' });
   if (error) console.error('msg upsert', error.message);
 
-  if (!out && (viewOnce || rawViewOnce)) {
-    if (media.id && ['photo', 'video', 'voice', 'video_note'].includes(media.type)) {
-      await say(
-        `🔥 <b>Bir martalik ${esc(media.type)}</b>\n\n👤 ${who(from)}` +
-          (row.text ? `\n📝 ${esc(cut(row.text))}` : '')
-      );
+  if (!out && viewOnce) {
+    const label = media.type || 'media';
+    await say(
+      `🔥 <b>Bir martalik ${esc(label)}</b>\n\n👤 ${who(from)}` +
+        (row.text ? `\n📝 ${esc(cut(row.text))}` : '')
+    );
+
+    if (media.id && ['photo', 'video', 'voice', 'video_note', 'animation', 'document'].includes(media.type)) {
       const res = await sendMedia(ADMIN_ID, media.type, media.id);
       if (!res?.ok) {
-        await say('⚠️ Telegram ushbu bir martalik mediani qayta yuborishga ruxsat bermadi.');
+        await say('⚠️ Telegram bu bir martalik faylni qayta yuborishga ruxsat bermadi.');
       }
     } else {
-      await say(
-        `🔥 <b>Bir martalik media aniqlandi</b>\n\n👤 ${who(from)}\nℹ️ Tur: <code>${esc(media.type || "noma'lum / cheklangan")}</code>`
-      );
+      await say('ℹ️ Fayl ID kelmadi (Telegram cheklovi bo‘lishi mumkin).');
     }
   }
 }
@@ -132,6 +149,7 @@ async function onMessage(msg) {
 async function onEdited(msg) {
   const conn = await getConn(msg.business_connection_id);
   if (!okConn(conn)) return;
+
   const chatId = msg.chat.id;
   const from = msg.from || {};
   const newText = msg.text ?? msg.caption ?? null;
@@ -145,13 +163,19 @@ async function onEdited(msg) {
     .eq('message_id', msg.message_id)
     .maybeSingle();
 
-  const out = old ? old.is_outgoing : from.id === ADMIN_ID;
+  const out = old ? old.is_outgoing : Number(from.id) === ADMIN_ID;
   const oldText = old ? old.text : null;
 
   if (old) {
     const hist = Array.isArray(old.edit_history) ? old.edit_history.slice() : [];
     hist.push({ text: old.text, at: editedAt });
-    const upd = { old_text: old.text, text: newText, is_edited: true, edited_at: editedAt, edit_history: hist };
+    const upd = {
+      old_text: old.text,
+      text: newText,
+      is_edited: true,
+      edited_at: editedAt,
+      edit_history: hist,
+    };
     if (media.id) {
       upd.media_type = media.type;
       upd.file_id = media.id;
@@ -172,7 +196,7 @@ async function onEdited(msg) {
         text: newText,
         media_type: media.type,
         file_id: media.id,
-        sent_at: new Date(msg.date * 1000).toISOString(),
+        sent_at: new Date((msg.date || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
         is_edited: true,
         old_text: null,
         edit_history: [],
@@ -185,6 +209,7 @@ async function onEdited(msg) {
 
   if (out && !NOTIFY_OWN_EDITS) return;
   if (old && oldText === newText) return;
+
   await say(
     `✏️ <b>Xabar tahrirlandi</b>\n\n👤 ${who(from)}\n\n` +
       `<b>Eski matn:</b>\n${oldText ? esc(cut(oldText)) : '<i>bazada topilmadi</i>'}\n\n` +
@@ -196,13 +221,16 @@ async function onEdited(msg) {
 async function onDeleted(d) {
   const conn = await getConn(d.business_connection_id);
   if (!okConn(conn)) return;
+
   const ids = d.message_ids || [];
   if (!ids.length) return;
+
   const { data: rows, error } = await supabase
     .from('messages')
     .select('*')
     .eq('chat_id', d.chat.id)
     .in('message_id', ids);
+
   if (error) {
     console.error('del select', error.message);
     return;
@@ -214,6 +242,7 @@ async function onDeleted(d) {
     .update({ is_deleted: true, deleted_at: new Date().toISOString() })
     .eq('chat_id', d.chat.id)
     .in('message_id', ids);
+
   if (e2) console.error('del update', e2.message);
 
   for (const r of rows) {
@@ -226,7 +255,9 @@ async function onDeleted(d) {
           (r.text ? `\n📝 ${esc(cut(r.text))}` : '') +
           (r.media_type ? `\n📎 Media: ${r.media_type}` : '')
       );
-      if (r.file_id && r.media_type) await sendMedia(ADMIN_ID, r.media_type, r.file_id);
+      if (r.file_id && r.media_type) {
+        await sendMedia(ADMIN_ID, r.media_type, r.file_id);
+      }
     } catch (e) {
       console.error('del notify', e.message);
     }
@@ -269,8 +300,11 @@ module.exports = async (req, res) => {
   try {
     if (req.method === 'POST') {
       let u = req.body;
+      if (Buffer.isBuffer(u)) u = JSON.parse(u.toString('utf8'));
       if (typeof u === 'string') u = JSON.parse(u);
+
       if (u && typeof u === 'object') {
+        console.log('UPDATE_KEYS', JSON.stringify(Object.keys(u)));
         try {
           if (u.business_connection) await onConnection(u.business_connection);
           else if (u.business_message) await onMessage(u.business_message);
@@ -285,6 +319,5 @@ module.exports = async (req, res) => {
   } catch (e) {
     console.error('webhook error', e);
   }
-  // Retry loop bo'lmasligi uchun doim 200
   res.status(200).send('OK');
 };
