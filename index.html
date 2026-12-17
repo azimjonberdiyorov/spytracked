@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SpyTracked</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{
+  --bg:var(--tg-theme-bg-color,#fff);--tx:var(--tg-theme-text-color,#111);
+  --hint:var(--tg-theme-hint-color,#7a7a7a);--link:var(--tg-theme-link-color,#2481cc);
+  --btn:var(--tg-theme-button-color,#2481cc);--btntx:var(--tg-theme-button-text-color,#fff);
+  --sec:var(--tg-theme-secondary-bg-color,#f1f1f4);--red:#e5484d;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.4 -apple-system,system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{position:sticky;top:0;background:var(--bg);padding:10px 12px;border-bottom:1px solid var(--sec);z-index:5}
+header h1{margin:0;font-size:17px}
+header small{color:var(--hint)}
+input{width:100%;margin-top:8px;padding:9px 12px;border:0;border-radius:10px;background:var(--sec);color:var(--tx);font:inherit}
+.chat{display:flex;gap:10px;padding:11px 12px;border-bottom:1px solid var(--sec);cursor:pointer}
+.av{flex:none;width:44px;height:44px;border-radius:50%;background:var(--btn);color:var(--btntx);display:grid;place-items:center;font-weight:600}
+.ci{min-width:0;flex:1}
+.row{display:flex;justify-content:space-between;gap:8px}
+.name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.meta,.time{color:var(--hint);font-size:12px}
+.last{color:var(--hint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.badge{font-size:12px;margin-right:8px}
+.badge.d{color:var(--red)}
+#msgs{padding:10px;display:flex;flex-direction:column;gap:6px}
+.b{max-width:85%;padding:7px 10px;border-radius:14px;background:var(--sec);align-self:flex-start;word-break:break-word;white-space:pre-wrap}
+.b.out{align-self:flex-end;background:var(--btn);color:var(--btntx)}
+.b .t{display:block;font-size:11px;opacity:.65;margin-top:3px;text-align:right}
+.b.del{border:1.5px solid var(--red)}
+.tag{display:inline-block;font-size:11px;font-weight:700;padding:1px 6px;border-radius:6px;margin-bottom:4px}
+.tag.d{background:var(--red);color:#fff}
+.tag.e{background:#f5a623;color:#000}
+.old{opacity:.75;text-decoration:line-through;font-size:13px;margin-top:4px;display:block}
+.media{display:inline-block;margin:2px 0;padding:5px 9px;border-radius:8px;background:rgba(127,127,127,.2);font-size:13px}
+.media button{margin-left:6px;border:0;border-radius:6px;padding:3px 8px;background:var(--btn);color:var(--btntx);font-size:12px}
+.more{display:block;margin:8px auto;border:0;padding:8px 14px;border-radius:10px;background:var(--sec);color:var(--link)}
+.state{padding:30px;text-align:center;color:var(--hint)}
+</style>
+</head>
+<body>
+<header id="hd"><h1>SpyTracked</h1></header>
+<div id="app"><div class="state">Yuklanmoqda…</div></div>
+<script>
+const tg = window.Telegram.WebApp;
+tg.ready(); tg.expand();
+
+const $ = (id) => document.getElementById(id);
+const e = (s) => { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML; };
+const fmt = (d) => new Date(d).toLocaleString('uz-UZ', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit' });
+const ICON = { photo:'📷 Foto', video:'🎬 Video', voice:'🎤 Ovozli xabar', video_note:'⭕ Video xabar', document:'📄 Fayl', audio:'🎵 Audio', animation:'GIF', sticker:'Stiker' };
+
+async function api(action, payload = {}) {
+  const r = await fetch('/api/messages', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-init-data': tg.initData },
+    body: JSON.stringify({ action, ...payload }),
+  });
+  if (r.status === 403) throw new Error('Ruxsat yo\'q (403 Forbidden)');
+  if (!r.ok) throw new Error('Xatolik: ' + r.status);
+  return r.json();
+}
+
+let chats = [], current = null, msgs = [];
+
+async function showList() {
+  current = null;
+  tg.BackButton.hide();
+  $('hd').innerHTML = '<h1>SpyTracked</h1><input id="q" placeholder="Qidirish…">';
+  $('app').innerHTML = '<div class="state">Yuklanmoqda…</div>';
+  try {
+    chats = (await api('chats')).chats;
+    renderList('');
+    $('q').oninput = (ev) => renderList(ev.target.value.toLowerCase());
+  } catch (err) { $('app').innerHTML = `<div class="state">${e(err.message)}</div>`; }
+}
+
+function renderList(f) {
+  const list = chats.filter(c => !f || `${c.chat_title} ${c.username || ''} ${c.chat_id}`.toLowerCase().includes(f));
+  if (!list.length) { $('app').innerHTML = '<div class="state">Suhbatlar yo\'q</div>'; return; }
+  $('app').innerHTML = list.map(c => `
+    <div class="chat" data-id="${c.chat_id}">
+      <div class="av">${e((c.chat_title || '?')[0].toUpperCase())}</div>
+      <div class="ci">
+        <div class="row"><span class="name">${e(c.chat_title)}</span><span class="time">${fmt(c.last_at)}</span></div>
+        <div class="meta">${c.username ? '@' + e(c.username) + ' · ' : ''}ID: ${c.chat_id}</div>
+        <div class="last">${e(c.last_text || '')}</div>
+        <div><span class="badge">✏️ ${c.edited_count}</span><span class="badge d">🗑 ${c.deleted_count}</span><span class="badge">💬 ${c.total}</span></div>
+      </div>
+    </div>`).join('');
+  document.querySelectorAll('.chat').forEach(el => el.onclick = () => openChat(Number(el.dataset.id)));
+}
+
+async function openChat(id) {
+  current = chats.find(c => c.chat_id === id);
+  tg.BackButton.show();
+  $('hd').innerHTML = `<h1>${e(current.chat_title)}</h1><small>${current.username ? '@' + e(current.username) + ' · ' : ''}ID: ${id}</small>`;
+  $('app').innerHTML = '<div class="state">Yuklanmoqda…</div>';
+  try {
+    const r = await api('messages', { chat_id: id });
+    msgs = r.messages;
+    $('app').innerHTML = '<div id="top"></div><div id="msgs"></div>';
+    renderTop(r.hasMore);
+    renderMsgs();
+    window.scrollTo(0, document.body.scrollHeight);
+  } catch (err) { $('app').innerHTML = `<div class="state">${e(err.message)}</div>`; }
+}
+
+function renderTop(hasMore) {
+  $('top').innerHTML = hasMore ? '<button class="more" id="more">Oldingilarini yuklash</button>' : '';
+  if (hasMore) $('more').onclick = async () => {
+    const r = await api('messages', { chat_id: current.chat_id, before: msgs[0].sent_at });
+    msgs = r.messages.concat(msgs);
+    renderTop(r.hasMore); renderMsgs();
+  };
+}
+
+function renderMsgs() {
+  $('msgs').innerHTML = msgs.map(m => {
+    let h = '';
+    if (m.is_deleted) h += '<span class="tag d">O\'CHIRILGAN</span><br>';
+    if (m.is_view_once) h += '<span class="tag e">🔥 BIR MARTALIK</span><br>';
+    if (m.media_type) h += `<span class="media">${ICON[m.media_type] || m.media_type}${m.file_id ? `<button data-c="${m.chat_id}" data-m="${m.message_id}">Botga yuborish</button>` : ''}</span><br>`;
+    if (m.text) h += e(m.text);
+    if (m.is_edited) {
+      h += '<br><span class="tag e">TAHRIRLANGAN</span>';
+      const hist = Array.isArray(m.edit_history) && m.edit_history.length ? m.edit_history.map(x => x.text) : (m.old_text != null ? [m.old_text] : []);
+      hist.forEach(t => { h += `<span class="old">Eski: ${e(t ?? '(matnsiz)')}</span>`; });
+      h += `<span class="old" style="text-decoration:none">Yangi: ${e(m.text ?? '(matnsiz)')}</span>`;
+    }
+    h += `<span class="t">${m.is_outgoing ? 'Siz' : e(m.sender_name || '')} · ${fmt(m.sent_at)}${m.deleted_at ? ' · o\'chirildi ' + fmt(m.deleted_at) : ''}</span>`;
+    return `<div class="b ${m.is_outgoing ? 'out' : ''} ${m.is_deleted ? 'del' : ''}">${h}</div>`;
+  }).join('');
+  document.querySelectorAll('.media button').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api('resend', { chat_id: Number(b.dataset.c), message_id: Number(b.dataset.m) }); b.textContent = '✓ Yuborildi'; }
+    catch { b.textContent = 'Xato'; b.disabled = false; }
+  });
+}
+
+tg.BackButton.onClick(showList);
+showList();
+</script>
+</body>
+</html>
